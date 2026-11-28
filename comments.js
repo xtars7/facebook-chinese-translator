@@ -150,7 +150,7 @@
   async function translate(text, target) {
     const result = await chrome.runtime.sendMessage({
       type: target ? "translate-facebook-comment-reply" : "translate-facebook-comment",
-      text, target
+      text, target, pageUrl: location.href
     });
     if (!result?.result) throw new Error(result?.error || "请重新打开评论翻译后重试。");
     return result.result;
@@ -164,11 +164,14 @@
   const panelRequested = () => suite || manualOpened || automatic;
 
   function setRunning(next) {
-    if (running === next) return;
+    const stopped = running && !next;
     running = next;
-    toggle.textContent = running ? "暂停评论翻译" : "翻译可见评论";
+    const label = running ? "暂停评论翻译"
+      : paused ? "继续评论翻译"
+      : suite ? "开启评论自动翻译" : "翻译可见评论";
+    if (toggle.textContent !== label) toggle.textContent = label;
     toggle.setAttribute("aria-pressed", String(running));
-    if (!running) {
+    if (stopped) {
       for (const [body, entry] of entries) {
         if (!entry.label && !entry.reply) entries.delete(body);
       }
@@ -257,7 +260,9 @@
     }
     setRunning(automatic ? !paused : manualRunning);
     if (!running) {
-      setStatus(paused ? "此标签页已暂停自动翻译。" : "所翻译的评论文字会由 Google 处理。");
+      setStatus(paused ? "此标签页已暂停自动翻译。" : suite
+        ? "开启一次，刷新或切换帖子后会继续翻译。待翻译的评论会由 Google 处理。"
+        : "所翻译的评论文字会由 Google 处理。");
       return;
     }
     if (document.hidden) return;
@@ -300,7 +305,7 @@
   header.append(make("strong", title));
   if (!suite) header.append(close);
   const controls = make("div", "", "fbt-comment-actions");
-  const toggle = button("翻译可见评论", "fbt-comment-primary");
+  const toggle = button(suite ? "开启评论自动翻译" : "翻译可见评论", "fbt-comment-primary");
   toggle.setAttribute("aria-pressed", "false");
   const selectButton = button("翻译选中文本");
   const retry = button("重试");
@@ -320,8 +325,16 @@
     reset();
     ui.remove();
   });
-  toggle.addEventListener("click", e => {
+  toggle.addEventListener("click", async e => {
     if (!e.isTrusted) return;
+    if (suite && !automatic) {
+      try {
+        await chrome.storage.local.set({ [globalThis.fbtPreferences.SUITE_COMMENTS]: true });
+      } catch {
+        setStatus("未能保存自动翻译设置，请再试一次。");
+      }
+      return;
+    }
     if (automatic) paused = running;
     else manualRunning = !running;
     setRunning(!running);
@@ -369,8 +382,8 @@
     manualOpened = true;
     schedule();
   };
-  globalThis.fbtPreferences?.observe(({ enabled, videoOrigins }) => {
-    const next = enabled && (suite || videoOrigins.includes(origin));
+  globalThis.fbtPreferences.observe(({ enabled, suiteCommentsEnabled, videoOrigins }) => {
+    const next = suite ? enabled || suiteCommentsEnabled : enabled && videoOrigins.includes(origin);
     if (next === automatic) return;
     automatic = next;
     paused = false;

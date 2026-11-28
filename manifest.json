@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Facebook 中文翻译",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "翻译 Facebook 评论和私信，在 Meta Business Suite 按每条评论的语言翻译回复。",
   "minimum_chrome_version": "109",
   "host_permissions": ["https://translate.googleapis.com/*"],

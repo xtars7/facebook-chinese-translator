@@ -5,6 +5,7 @@ import "./preferences.js";
 const { AUTO, VIDEO_ORIGINS, HOSTS, read } = globalThis.fbtPreferences;
 const VIDEO_SCRIPTS = ["preferences.js", "video-page.js", "comments.js"];
 const SCRIPT_ID = "facebook-video-automatic";
+const INBOX_URL = /^https:\/\/business\.facebook\.com\/latest\/inbox(?:[/?]|$)/;
 let syncQueue = Promise.resolve();
 
 async function attachVideo(tabId, show = false) {
@@ -80,11 +81,21 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return false;
   }
   if (sender.frameId !== 0) return false;
-  const inbox = message?.type === "translate-inbox-text" &&
-    /^https:\/\/business\.facebook\.com\/latest\/inbox(?:[/?]|$)/.test(sender.url);
-  const suiteComments = globalThis.facebookSuiteCommentsKey(sender.url);
+  const inboxSender = INBOX_URL.test(sender.url);
+  const inbox = message?.type === "translate-inbox-text" && inboxSender;
+  // In-page navigation can change the route without reinjecting a content script.
+  // Keep the frame origin check and use the live route for comment requests.
+  let page;
+  try {
+    const source = new URL(sender.url);
+    page = typeof message?.pageUrl === "string" ? new URL(message.pageUrl) : source;
+    if (page.origin !== source.origin) return false;
+  } catch {
+    return false;
+  }
+  const suiteComments = inboxSender && globalThis.facebookSuiteCommentsKey(page);
   const comment = message?.type === "translate-facebook-comment" &&
-    (globalThis.facebookVideoKey(sender.url) || suiteComments);
+    (globalThis.facebookVideoKey(page) || suiteComments);
   const reply = message?.type === "translate-facebook-comment-reply" && suiteComments;
   if (!inbox && !comment && !reply) return false;
 

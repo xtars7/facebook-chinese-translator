@@ -1,18 +1,18 @@
-const { AUTO, HOSTS, observe } = globalThis.fbtPreferences;
+const { AUTO, SUITE_COMMENTS, HOSTS, observe } = globalThis.fbtPreferences;
 const status = document.getElementById("status");
 const enable = document.getElementById("enable");
 const disable = document.getElementById("disable");
 const video = document.getElementById("video");
 const buttons = [enable, disable, video];
 
-observe(({ enabled, videoOrigins }) => {
+observe(({ enabled, suiteCommentsEnabled, videoOrigins }) => {
   const videoEnabled = videoOrigins.length === HOSTS.length;
   enable.hidden = enabled && videoEnabled;
-  disable.hidden = !enabled;
+  disable.hidden = !enabled && !suiteCommentsEnabled;
   enable.textContent = enabled ? "授权视频自动翻译" : "开启自动翻译";
-  status.textContent = !enabled ? "自动翻译已关闭" : videoEnabled
-    ? "私信和评论会自动翻译"
-    : "商务套件自动翻译已开启，视频评论待授权";
+  status.textContent = enabled
+    ? videoEnabled ? "私信和评论会自动翻译" : "商务套件自动翻译已开启，视频评论待授权"
+    : suiteCommentsEnabled ? "商务套件 Facebook 评论会自动翻译" : "自动翻译已关闭";
 });
 
 async function update(action) {
@@ -37,7 +37,7 @@ enable.addEventListener("click", event => {
 });
 
 disable.addEventListener("click", event => {
-  if (event.isTrusted) update(() => chrome.storage.local.set({ [AUTO]: false }));
+  if (event.isTrusted) update(() => chrome.storage.local.set({ [AUTO]: false, [SUITE_COMMENTS]: false }));
 });
 
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
