@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Facebook 中文翻译",
+  "version": "1.5.0",
+  "description": "翻译 Facebook 评论和私信，在 Meta Business Suite 按每条评论的语言翻译回复。",
+  "minimum_chrome_version": "109",
+  "host_permissions": ["https://translate.googleapis.com/*"],
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://www.facebook.com/*", "https://facebook.com/*"],
+  "action": {
+    "default_title": "Facebook 中文翻译",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://business.facebook.com/latest/inbox*"],
+      "js": ["preferences.js", "inbox.js", "video-page.js", "comment-replies.js", "comments.js"],
+      "css": ["inbox.css", "comments.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

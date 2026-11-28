@@ -1,0 +1,203 @@
+.mbs-translate-panel,
+.mbs-translate-result {
+  --mbs-ink: var(--primary-text, #16243a);
+  --mbs-muted: var(--secondary-text, #52637a);
+  --mbs-card: var(--card-background, #fff);
+  --mbs-surface: var(--secondary-button-background, #f1f5fa);
+  --mbs-border: var(--divider, #d7e0ec);
+  color: var(--mbs-ink);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: start;
+}
+
+.mbs-translate-panel {
+  box-sizing: border-box;
+  align-self: stretch;
+  min-width: 0;
+  flex: 0 0 auto;
+  margin: 4px 16px 0;
+  padding: 10px 12px;
+  background: var(--mbs-card);
+  border: 1px solid var(--mbs-border);
+  border-radius: 12px;
+}
+
+.mbs-translate-header,
+.mbs-translate-controls,
+.mbs-translate-language {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mbs-translate-header {
+  justify-content: space-between;
+  margin-block-end: 7px;
+}
+
+.mbs-translate-header strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.mbs-translate-draft-label,
+.mbs-translate-preview-title {
+  display: block;
+  color: var(--mbs-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mbs-translate-panel .mbs-translate-draft {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  max-height: 128px;
+  margin: 4px 0 8px;
+  padding: 7px 10px;
+  resize: vertical;
+  border: 1px solid var(--mbs-border);
+  border-radius: 8px;
+  background: var(--mbs-card);
+  color: var(--mbs-ink);
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.mbs-translate-panel .mbs-translate-draft::placeholder {
+  color: var(--mbs-muted);
+  opacity: .9;
+}
+
+.mbs-translate-controls {
+  flex-wrap: wrap;
+}
+
+.mbs-translate-language {
+  min-width: 0;
+  color: var(--mbs-muted);
+  white-space: nowrap;
+}
+
+.mbs-translate-actions .mbs-translate-primary {
+  margin-inline-start: auto;
+}
+
+.mbs-translate-panel button,
+.mbs-translate-panel select {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 29px;
+  padding: 4px 9px;
+  border: 1px solid var(--mbs-border);
+  border-radius: 7px;
+  font: inherit;
+  color: var(--mbs-ink);
+  background: var(--mbs-card);
+}
+
+.mbs-translate-panel select {
+  text-overflow: ellipsis;
+}
+
+.mbs-translate-panel button {
+  cursor: pointer;
+}
+
+.mbs-translate-panel button:not(:disabled):hover {
+  background: var(--mbs-surface);
+}
+
+.mbs-translate-panel button:focus-visible,
+.mbs-translate-panel select:focus-visible,
+.mbs-translate-panel .mbs-translate-draft:focus-visible {
+  outline: 2px solid #2764bf;
+  outline-offset: 2px;
+}
+
+.mbs-translate-panel button:disabled,
+.mbs-translate-panel select:disabled {
+  opacity: .52;
+  cursor: default;
+}
+
+.mbs-translate-panel .mbs-translate-primary,
+.mbs-translate-panel .mbs-translate-primary:not(:disabled):hover {
+  border-color: #245bc2;
+  background: #245bc2;
+  color: #fff;
+  font-weight: 600;
+}
+
+.mbs-translate-panel .mbs-translate-primary:not(:disabled):hover {
+  background: #194ca9;
+}
+
+.mbs-translate-panel .mbs-translate-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 100px;
+  white-space: nowrap;
+}
+
+.mbs-translate-toggle::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mbs-muted);
+  content: "";
+}
+
+.mbs-translate-toggle[aria-pressed="true"]::before {
+  background: #239366;
+}
+
+.mbs-translate-notice {
+  margin-block-start: 7px;
+  color: var(--mbs-muted);
+  font-size: 12px;
+}
+
+.mbs-translate-notice:empty {
+  display: none;
+}
+
+.mbs-translate-preview {
+  margin-block-start: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--mbs-surface);
+}
+
+.mbs-translate-preview-text {
+  max-height: 84px;
+  overflow: auto;
+  margin-block: 4px 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mbs-translate-result {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin-block-start: 3px;
+  padding: 3px 7px;
+  border-inline-start: 2px solid #2478b0;
+  border-radius: 4px;
+  background: var(--mbs-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  direction: ltr;
+}
+
+.mbs-translate-panel [hidden] {
+  display: none !important;
+}
+
+@media (max-width: 730px) {
+  .mbs-translate-panel {
+    margin-inline: 8px;
+  }
+}
