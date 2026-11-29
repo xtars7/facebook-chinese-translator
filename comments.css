@@ -194,3 +194,24 @@
 .fbt-reply-status:empty {
   display: none;
 }
+
+.fbt-message-draft {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0 0 8px;
+}
+
+.fbt-message-draft .fbt-reply-card {
+  max-width: none;
+  margin: 0;
+}
+
+.fbt-message-draft textarea {
+  min-height: 44px;
+  max-height: 84px;
+}
+
+.fbt-message-draft .fbt-comment-result {
+  max-height: 74px;
+  overflow: auto;
+}

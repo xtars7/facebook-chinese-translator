@@ -110,21 +110,25 @@
     return e.innerText.trim().replace(/\s*(?:See more|Ver más|Voir plus|Ver mais|查看全文|查看更多|顯示更多|显示更多)\s*$/i, "");
   }
 
-  function eligible(text) {
+  function hasLanguageText(text) {
     return text.length <= 2500 && /\p{L}/u.test(text) &&
-      !/^https?:\/\/\S+$/i.test(text) &&
+      !/^https?:\/\/\S+$/i.test(text);
+  }
+
+  function eligible(text) {
+    return hasLanguageText(text) &&
       !(/\p{Script=Han}/u.test(text) && !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, "")));
   }
 
-  function commentBody(row, ownLink) {
+  function commentBody(row, ownLink, accepts = eligible) {
     const candidates = [...row.querySelectorAll(BODY)].filter(e =>
       !e.closest(`a, ${EXCLUDED}`) && !e.querySelector(`[contenteditable], ${ARTICLE}, ${PERMALINK}`) &&
-      (ownLink ? !e.contains(ownLink) : e.closest(ARTICLE) === row) && eligible(bodyText(e)));
+      (ownLink ? !e.contains(ownLink) : e.closest(ARTICLE) === row) && accepts(bodyText(e)));
     const leaf = candidates.find(e => !candidates.some(n => n !== e && e.contains(n)));
     if (leaf || ownLink) return leaf;
     // Some comment body variants put directionality on a span instead of a block.
     return [...row.querySelectorAll('span[dir="auto"]')].find(e =>
-      !e.closest(`a, ${EXCLUDED}`) && e.closest(ARTICLE) === row && eligible(bodyText(e)));
+      !e.closest(`a, ${EXCLUDED}`) && e.closest(ARTICLE) === row && accepts(bodyText(e)));
   }
 
   function candidates(panel) {
@@ -193,7 +197,8 @@
   async function translateBody(body, entry) {
     requests++;
     try {
-      const { text: translated, detected } = await translate(entry.text);
+      entry.translation ??= translate(entry.text);
+      const { text: translated, detected } = await entry.translation;
       if (!panelRequested() || !running || currentKey !== pageKey(location.href) ||
           entries.get(body) !== entry || !body.isConnected || bodyText(body) !== entry.text) return;
       if (translated !== entry.text) {
@@ -382,6 +387,26 @@
     manualOpened = true;
     schedule();
   };
+  if (suite) {
+    globalThis.fbtCommentReply.watchMessages(button => {
+      const key = pageKey(location.href);
+      const row = button.closest(ARTICLE);
+      if (!key || !row || !declaredComment(row)) return null;
+
+      const body = commentBody(row, undefined, hasLanguageText);
+      const text = body ? bodyText(body) : "";
+      const entry = entries.get(body);
+      return {
+        isCurrent: () => key === pageKey(location.href),
+        async detectLanguage() {
+          if (!text) return "";
+          const existing = entry?.text === text && !entry.error ? entry.translation : null;
+          return (await (existing ?? translate(text))).detected;
+        },
+        translate
+      };
+    });
+  }
   globalThis.fbtPreferences.observe(({ enabled, suiteCommentsEnabled, videoOrigins }) => {
     const next = suite ? enabled || suiteCommentsEnabled : enabled && videoOrigins.includes(origin);
     if (next === automatic) return;
