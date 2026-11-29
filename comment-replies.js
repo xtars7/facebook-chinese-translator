@@ -3,6 +3,7 @@
   const EDITOR = '[role="textbox"][contenteditable="true"], textarea';
   const DIALOG = '[role="dialog"][aria-modal="true"], dialog[open]';
   const ACTION = 'button, [role="button"], a';
+  const MENTION = '[data-lexical-text="true"][spellcheck="false"], [data-lexical-decorator="true"][contenteditable="false"]';
   const REPLY_BUTTON = /^(?:回复|回覆|回復|reply|responder|répondre)$/i;
   const REPLY_EDITOR = /回复|回覆|回復|reply|respond|répond/i;
   const MESSAGE_BUTTON = /^(?:发消息|发送消息|發訊息|傳送訊息|發送訊息|私信|私訊|message|send(?: a)? message|enviar mensaje|enviar mensagem|envoyer un message|nachricht senden|kirim pesan)$/i;
@@ -35,52 +36,126 @@
   function nativeReplyButton(row) {
     return [...row.querySelectorAll(ACTION)].find(e =>
       e.closest(ROW) === row && e.getClientRects().length &&
-      REPLY_BUTTON.test((e.getAttribute("aria-label") || e.innerText).trim()));
+      REPLY_BUTTON.test((e.getAttribute("aria-label") || e.innerText || "").trim()));
+  }
+
+  function cleanText(text) {
+    return text.replace(/\u200b/g, "").trim();
+  }
+
+  function editorText(editor) {
+    return cleanText(editor.value ?? editor.innerText ?? editor.textContent ?? "");
+  }
+
+  function leadingMention(editor) {
+    if (!editor.matches('[data-lexical-editor="true"]')) return null;
+    const block = editor.firstElementChild;
+    const mention = block?.matches(MENTION) ? block : block?.firstElementChild;
+    if (!mention?.matches(MENTION) || !editorText(mention)) return null;
+    const before = document.createRange();
+    before.setStart(editor, 0);
+    before.setEndBefore(mention);
+    return cleanText(before.toString()) ? null : mention;
+  }
+
+  function authorMatches(row, mention) {
+    const normalize = text => cleanText(text).replace(/^@\s*/, "").replace(/\s+/g, " ");
+    const name = normalize(editorText(mention));
+    const label = normalize(row.getAttribute("aria-label") ?? "");
+    return !!name && label.includes(name) && [...row.querySelectorAll(ACTION)].some(node =>
+      node.closest(ROW) === row && normalize(node.innerText ?? node.textContent ?? "") === name);
+  }
+
+  function remainingText(editor, mention) {
+    const text = editorText(editor);
+    const prefix = mention && editorText(mention);
+    return prefix && text.startsWith(prefix) ? cleanText(text.slice(prefix.length)) : text;
   }
 
   function nativeEditorFor(row) {
     for (let area = row, depth = 0; area && depth < 5; area = area.parentElement, depth++) {
-      // Stop at the first branch that also contains another comment. Its editor
-      // could be for that comment instead of the one the user selected.
-      if ([...area.querySelectorAll(ROW)].some(other => other !== row)) return null;
+      const otherRows = [...area.querySelectorAll(ROW)].filter(other => other !== row);
       const editors = [...area.querySelectorAll(EDITOR)].filter(e =>
-        !e.closest("[data-fbt-comment-ui]") && e.getClientRects().length &&
+        !e.closest("[data-fbt-comment-ui]") && shown(e) &&
         REPLY_EDITOR.test([e.getAttribute("aria-label"), e.getAttribute("aria-placeholder"),
           e.getAttribute("data-placeholder"), e.getAttribute("placeholder")].join(" ")));
-      if (editors.length) return editors.length === 1 ? editors[0] : null;
+      if (!editors.length && !otherRows.length) continue;
+
+      // Meta can share one composer between the parent comment and its replies.
+      // A shared composer is ours only when its mention identifies this row.
+      const candidates = editors.map(editor => ({ editor, mention: leadingMention(editor) }));
+      const matched = candidates.filter(({ mention }) =>
+        mention && authorMatches(row, mention) && !otherRows.some(other => authorMatches(other, mention)));
+      if (matched.length === 1) return matched[0];
+      if (candidates.length === 1 && !otherRows.length) return { editor: candidates[0].editor };
+
+      // Leave other people's unsent drafts in place when a composer has to switch.
+      return { blocked: candidates.some(({ editor, mention }) => remainingText(editor, mention)) };
     }
-    return null;
+    return {};
   }
 
   async function openEditor(row, current) {
     const existing = nativeEditorFor(row);
-    if (existing) return existing;
+    if (existing.editor || existing.blocked) return existing;
     nativeReplyButton(row)?.click();
     for (let attempt = 0; attempt < 12 && current(); attempt++) {
-      const editor = nativeEditorFor(row);
-      if (editor) return editor;
+      const available = nativeEditorFor(row);
+      if (available.editor || available.blocked) return available;
       await new Promise(resolve => setTimeout(resolve, 90));
     }
-    return null;
+    return {};
   }
 
-  function editorText(editor) {
-    return (editor.value ?? editor.innerText).replace(/\u200b/g, "").trim();
-  }
-
-  function fillEditor(editor, text) {
+  function fillEditor(editor, text, mention) {
     editor.focus();
-    if (editor instanceof HTMLTextAreaElement) {
-      editor.select();
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
+    if (document.activeElement !== editor || !editor.isConnected ||
+        (mention && leadingMention(editor) !== mention) || remainingText(editor, mention)) {
+      return false;
     }
-    document.execCommand("insertText", false, text);
-    return editorText(editor) === text.trim();
+    const prefix = mention && editorText(mention);
+    let insertion = text;
+    let originalEditability;
+    let locked = false;
+    try {
+      if (editor instanceof HTMLTextAreaElement) {
+        editor.select();
+      } else {
+        const range = document.createRange();
+        if (mention) {
+          const tail = mention.parentElement.lastChild;
+          const trailingText = tail === mention ? null : tail instanceof Element &&
+            tail.matches('[data-lexical-text="true"]:not([contenteditable="false"])') ? tail.lastChild : tail;
+          const hasTrailingText = trailingText?.nodeType === Node.TEXT_NODE;
+          if (hasTrailingText) {
+            range.setStart(trailingText, trailingText.length);
+          } else {
+            // Make Chrome keep a caret after the mention if there's no editable text after it.
+            originalEditability = mention.getAttribute("contenteditable");
+            mention.setAttribute("contenteditable", "false");
+            locked = true;
+            range.setStartAfter(mention);
+          }
+          range.collapse(true);
+          const beforeCaret = (hasTrailingText ? trailingText : mention).textContent.replace(/\u200b/g, "");
+          if (!/\s$/u.test(beforeCaret)) insertion = " " + text;
+        } else {
+          range.selectNodeContents(editor);
+        }
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      document.execCommand("insertText", false, insertion);
+    } finally {
+      if (locked) {
+        if (originalEditability === null) mention.removeAttribute("contenteditable");
+        else mention.setAttribute("contenteditable", originalEditability);
+      }
+    }
+    if (!mention) return editorText(editor) === text.trim();
+    const preserved = leadingMention(editor);
+    return !!preserved && editorText(preserved) === prefix && remainingText(editor, preserved) === text.trim();
   }
 
   function shown(element) {
@@ -131,7 +206,7 @@
           const ui = make("div", "", "fbt-comment-reply fbt-message-draft");
           ui.dataset.fbtCommentUi = "";
           placeMessageDraft(editor, ui);
-          mountCard({ ...context, ui, isCurrent, resolveEditor: () => messageEditor(dialog) });
+          mountCard({ ...context, ui, isCurrent, resolveEditor: () => ({ editor: messageEditor(dialog) }) });
           const observer = new MutationObserver(() => {
             if (!isCurrent()) {
               dispose();
@@ -288,12 +363,12 @@
       const version = revision;
       fill.disabled = true;
       try {
-        const editor = await resolveEditor(() => active() && version === revision);
+        const { editor, mention, blocked } = await resolveEditor(() => active() && version === revision);
         if (!active() || version !== revision) return;
-        if (editor && editorText(editor)) {
+        if (blocked || (editor && remainingText(editor, mention))) {
           status.textContent = reply ? "这条评论的回复框已有内容，可以复制译文后手动粘贴。"
             : "发送框已有内容，可以复制译文后手动粘贴。";
-        } else if (editor && fillEditor(editor, readyText)) {
+        } else if (editor && fillEditor(editor, readyText, mention)) {
           draft.value = "";
           clear();
           if (reply) show(false);
