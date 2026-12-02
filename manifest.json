@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Facebook 中文翻译",
-  "version": "1.6.1",
-  "description": "翻译 Facebook 评论和私信，在 Meta Business Suite 按评论的语言翻译公开回复和私信草稿。",
+  "version": "1.7.1",
+  "description": "翻译 Facebook 评论、Messenger 和 WhatsApp 消息，在 Meta Business Suite 翻译回复草稿。",
   "minimum_chrome_version": "109",
   "host_permissions": ["https://translate.googleapis.com/*"],
   "permissions": ["activeTab", "scripting", "storage"],
@@ -17,7 +17,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://business.facebook.com/latest/inbox*"],
+      "matches": ["https://business.facebook.com/latest/*"],
       "js": ["preferences.js", "inbox.js", "video-page.js", "comment-replies.js", "comments.js"],
       "css": ["inbox.css", "comments.css"],
       "run_at": "document_idle"

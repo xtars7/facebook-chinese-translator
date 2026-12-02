@@ -14,6 +14,9 @@
   const TRANSLATED = "[data-fbt-comment-ui]";
   const EXCLUDED = `button, [role="button"], input, textarea, [contenteditable="true"], [aria-hidden="true"], ${TRANSLATED}`;
   const BODY = 'div[dir], [data-testid="comment-body"], [data-testid="comment-text"], p[dir]';
+  const EDITOR = '[contenteditable="true"], textarea';
+  const DIALOG = '[role="dialog"], dialog';
+  const SCROLLABLE = /^(auto|scroll)$/;
   const COMMENT_LABEL = /^(?:commenter|replier|评论者|評論者|留言者|回复者|回覆者)[:：]|^(?:comment|reply) (?:by|from)\b|(?:的评论|的評論|的留言|的回复|的回覆)$|^(?:comentario de|respuesta de|commentaire de|réponse de|comentário de|resposta de)\b/i;
   const PANEL_LABEL = /^(?:评论|評論|留言|评论区|留言區|comments?|comentarios?|commentaires?|comentários?)$/i;
   const EDITOR_LABEL = /评论|評論|留言|回覆|写回复|write a reply|comment|comentario|comentário/i;
@@ -64,7 +67,7 @@
 
   function isEditor(e) {
     return EDITOR_LABEL.test([e.getAttribute("aria-label"), e.getAttribute("aria-placeholder"),
-      e.getAttribute("data-placeholder")].join(" ")) && !e.closest(TRANSLATED);
+      e.getAttribute("data-placeholder"), e.getAttribute("placeholder")].join(" ")) && !e.closest(TRANSLATED);
   }
 
   function declaredComment(e) {
@@ -91,19 +94,49 @@
   }
 
   function suiteCommentLayout() {
-    const editors = [...document.querySelectorAll('[role="textbox"][contenteditable="true"], textarea')]
-      .filter(e => isEditor(e) && visible(e) && !e.closest(ARTICLE));
-    if (!editors.length) return null;
-    // The bottom comment composer is outside the post article. Anchor the toolbar
-    // at the column boundary so it remains visible while the comment list scrolls.
-    for (let anchor = editors.at(-1), column = anchor.parentElement;
-      column && !column.matches('body, [role="main"]');
-      anchor = column, column = column.parentElement) {
-      const style = getComputedStyle(column);
-      if (style.display === "flex" && style.flexDirection === "column" &&
-          visible(column) && anchor.querySelector(ARTICLE)) return { anchor, panel: anchor };
+    const markers = [...document.querySelectorAll(`${ARTICLE}, ${PERMALINK}`)].filter(e =>
+      (declaredComment(e) || e.matches(PERMALINK)) && rendered(e) &&
+      !e.closest(`${DIALOG}, [aria-hidden="true"], ${TRANSLATED}`));
+    if (!markers.length) return null;
+
+    const editors = [...document.querySelectorAll(EDITOR)].filter(e =>
+      isEditor(e) && rendered(e) && !e.closest(`${ARTICLE}, ${DIALOG}, [aria-hidden="true"]`));
+    for (const editor of editors) {
+      // Find where the comment list and the separate composer meet. Prefer the
+      // top of the post's column when this view has one.
+      for (let composer = editor; composer.parentElement && composer.parentElement !== document.body;
+        composer = composer.parentElement) {
+        const panel = composer.parentElement;
+        const list = [...panel.children].find(child => child !== composer && markers.some(row => child.contains(row)));
+        if (!list || !visible(panel)) continue;
+        for (let anchor = panel, depth = 0; anchor.parentElement && depth < 4;
+          anchor = anchor.parentElement, depth++) {
+          const column = anchor.parentElement;
+          const style = getComputedStyle(column);
+          if (style.display === "flex" && style.flexDirection === "column" && visible(column)) {
+            return { anchor, panel };
+          }
+        }
+        return { anchor: list, panel };
+      }
     }
-    return null;
+
+    // A read-only post or a composer that is still loading can still show comments.
+    let post;
+    const seen = new Set();
+    for (const marker of markers) {
+      const row = marker.closest(ARTICLE) ?? marker;
+      for (let node = row.parentElement; node && !node.matches('body, [role="main"]') && !seen.has(node);
+        node = node.parentElement) {
+        seen.add(node);
+        if (!visible(node)) continue;
+        if (SCROLLABLE.test(getComputedStyle(node).overflowY)) return { anchor: node, panel: node };
+        if (!post && ((node.matches(ARTICLE) && !declaredComment(node)) || node.matches('section, [role="region"]'))) {
+          post = node;
+        }
+      }
+    }
+    return post ? { anchor: post, panel: post } : null;
   }
 
   function bodyText(e) {
@@ -297,7 +330,7 @@
   }
 
   function schedule() {
-    if (currentKey || (panelRequested() && pageKey(location.href))) timer ??= setTimeout(scan, 160);
+    if (currentKey || (panelRequested() && pageKey(location.href))) timer ??= setTimeout(scan, suite ? 80 : 160);
   }
 
   const ui = make("section", "", suite ? "fbt-comment-tools fbt-comment-suite" : "fbt-comment-tools");
@@ -377,11 +410,16 @@
     if (records.some(r => !(r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest(TRANSLATED))) schedule();
   });
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["aria-label", "aria-expanded", "dir", "href"] });
+    attributeFilter: suite ? ["aria-label", "aria-expanded", "aria-hidden", "aria-placeholder", "class",
+      "contenteditable", "data-comment-id", "data-commentid", "data-placeholder", "dir", "hidden", "href",
+      "placeholder", "role", "style"] : ["aria-label", "aria-expanded", "dir", "href"] });
   document.addEventListener("scroll", schedule, { capture: true, passive: true });
   document.addEventListener("visibilitychange", schedule);
+  window.addEventListener("focus", schedule);
   window.addEventListener("resize", schedule);
   window.addEventListener("popstate", schedule);
+  window.addEventListener("pageshow", schedule);
+  window.navigation?.addEventListener("currententrychange", schedule);
 
   globalThis.facebookCommentTools = () => {
     manualOpened = true;

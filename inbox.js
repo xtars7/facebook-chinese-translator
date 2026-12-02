@@ -4,6 +4,8 @@
   const TARGET = "zh-CN";
   const MARK = "[data-mbs-translate-ui]";
   const MAX_TEXT = 2500;
+  const WHATSAPP = /^\/latest\/inbox\/wec\/?$/;
+  const MESSENGER = /^\/latest\/inbox(?:\/(?:all|messenger))?\/?$/;
   const LANGUAGES = new Map([
     ["en", "英语"], ["fr", "法语"], ["ar", "阿拉伯语"], ["pt", "葡萄牙语"], ["es", "西班牙语"],
     ["sw", "斯瓦希里语"], ["ha", "豪萨语"], ["yo", "约鲁巴语"], ["ig", "伊博语"], ["wo", "沃洛夫语"],
@@ -17,9 +19,15 @@
   const languageNames = new Intl.DisplayNames(["zh-CN"], { type: "language", fallback: "none" });
   const MESSAGE_NAME = /消息列表容器|訊息清單容器|(?:messages?|messaging).{0,45}suggestions?.{0,45}typing|(?:messages?|conseils).{0,50}saisie|mensajes.{0,55}escribiendo|mensagens.{0,55}digita/i;
   const EDITOR = '[contenteditable="true"][data-lexical-editor="true"], [contenteditable="true"][role="textbox"], textarea';
+  const WHATSAPP_EDITOR = '[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"][role="textbox"], [contenteditable="false"][aria-readonly="true"], textarea';
+  const WHATSAPP_REPLY = /\breply\s+(?:on|via|in|using)\s+WhatsApp\b|(?:通过|通過|透過|用|在|使用)\s*WhatsApp\s*[上中内內]?\s*(?:回[复覆復]|回應|发消息|傳送訊息)|(?:responde(?:r)?\s+(?:por|en)|répondre\s+sur|responder\s+(?:no|pelo))\s+WhatsApp\b/i;
+  const DIRECTION = '[data-message-direction], [data-is-outgoing]';
+  const UNAVAILABLE = '[role="dialog"], dialog, [aria-hidden="true"], [inert]';
+  const LOCKED = ':disabled, [readonly], [aria-readonly="true"], [aria-disabled="true"]';
   const EXCLUDED = `a, button, time, svg, [role="button"], [aria-hidden="true"], [contenteditable="true"], ${MARK}`;
   const draftsByThread = new Map();
   let context;
+  let manual;
   let enabled = false;
   let inFlight = 0;
   let timer;
@@ -37,30 +45,97 @@
     return button;
   }
 
-  function entryPoint() {
-    const url = new URL(location.href);
-    if (!/^\/latest\/inbox\/?(?:all\/?|messenger\/?)?$/.test(url.pathname)) return;
+  function channelFor(url) {
+    if (WHATSAPP.test(url.pathname)) return "WhatsApp";
     const threadType = url.searchParams.get("thread_type");
-    if (threadType && threadType !== "FB_MESSAGE") return;
+    if (MESSENGER.test(url.pathname) && (!threadType || threadType === "FB_MESSAGE")) return "Messenger";
+  }
 
-    const root = [...document.querySelectorAll("[aria-label]")].find((node) =>
-      MESSAGE_NAME.test(node.getAttribute("aria-label")) && node.getClientRects().length);
-    if (!root) return;
-    const composer = [...document.querySelectorAll(EDITOR)].find((node) => {
-      if (node.closest(`[role="dialog"], ${MARK}`) || !node.getClientRects().length) return false;
-      return (root.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !root.contains(node);
+  function shown(node) {
+    return node.getClientRects().length && getComputedStyle(node).visibility === "visible" &&
+      !node.closest(`${UNAVAILABLE}, ${MARK}`);
+  }
+
+  function editorLabel(node) {
+    return ["aria-placeholder", "placeholder", "data-placeholder", "aria-label"]
+      .map(name => node.getAttribute(name) ?? "").join(" ");
+  }
+
+  function whatsAppReply(editor) {
+    if (WHATSAPP_REPLY.test(editorLabel(editor))) return true;
+    // Some composers render the placeholder in a separate sibling of the editor.
+    for (let branch = editor, depth = 0; branch.parentElement && depth < 3; branch = branch.parentElement, depth++) {
+      const parent = branch.parentElement;
+      if (parent.matches('form, [role="main"], body')) break;
+      if ([...parent.children].some(node => node !== branch && node.matches('[aria-hidden="true"]') &&
+        node.textContent.length < 90 && WHATSAPP_REPLY.test(node.textContent.trim()))) return true;
+    }
+    return false;
+  }
+
+  function immediatelyAbove(history, editor) {
+    const list = history.getBoundingClientRect();
+    const input = editor.getBoundingClientRect();
+    const overlap = Math.min(list.right, input.right) - Math.max(list.left, input.left);
+    const panel = context?.panel.getBoundingClientRect();
+    const panelHeight = panel && panel.top >= list.bottom - 12 && panel.bottom <= input.top + 12 ? panel.height : 0;
+    return list.height >= 64 && overlap >= input.width * 0.6 &&
+      list.bottom <= input.top + 12 && input.top - list.bottom - panelHeight < 160;
+  }
+
+  function historyAbove(editor) {
+    for (let branch = editor; branch.parentElement && !branch.parentElement.matches('body, html');
+      branch = branch.parentElement) {
+      for (let sibling = branch.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.matches(MARK) || (!immediatelyAbove(sibling, editor) &&
+          getComputedStyle(sibling).display !== "contents")) continue;
+        const areas = [sibling, ...sibling.querySelectorAll('div, section, article, [role="log"]')];
+        const history = areas.find(area => /^(?:auto|scroll)$/.test(getComputedStyle(area).overflowY) &&
+          immediatelyAbove(area, editor) && shown(area) && area.querySelector(`[dir], p, [role="listitem"], ${DIRECTION}`));
+        if (history) return history;
+      }
+      if (branch.parentElement.matches('[role="main"], main')) break;
+    }
+  }
+
+  function whatsAppConversation(roots, selected, key) {
+    const histories = roots.filter(node => {
+      const label = node.getAttribute("aria-label") ?? "";
+      return MESSAGE_NAME.test(label) || (node.matches('[role="log"]') && (selected || /WhatsApp/i.test(label)));
     });
-    if (!composer) return;
-    const placeholder = [composer.getAttribute("aria-placeholder"), composer.getAttribute("placeholder"),
-      composer.getAttribute("data-placeholder"), composer.getAttribute("aria-label")].join(" ");
-    if (/Instagram|WhatsApp/i.test(placeholder)) return;
+    const editors = [...document.querySelectorAll(WHATSAPP_EDITOR)].filter(shown);
+    const reply = editors.find(whatsAppReply);
+    const named = histories.find(node => MESSAGE_NAME.test(node.getAttribute("aria-label") ?? "") ||
+      /WhatsApp/i.test(node.getAttribute("aria-label") ?? ""));
+    // Meta can temporarily remove the composer while keeping the same conversation open.
+    const existing = selected && context?.key === key && context.root.isConnected && shown(context.root) ? context.root : null;
+    const root = (reply && (histories.find(node => immediatelyAbove(node, reply)) || historyAbove(reply))) ??
+      named ?? existing ?? (histories.length === 1 ? histories[0] : undefined);
+    if (!root) return {};
+    const composer = reply && immediatelyAbove(root, reply) ? reply : editors.find(editor =>
+      editor.matches(EDITOR) && immediatelyAbove(root, editor) && !/Instagram|Messenger|Search|搜索|搜尋/i.test(editorLabel(editor)));
+    return { root, composer: composer?.matches('[contenteditable="false"]') || composer?.closest(LOCKED) ? undefined : composer };
+  }
 
+  function entryPoint(url = new URL(location.href), channel = channelFor(url)) {
+    if (!channel) return;
+    const whatsapp = channel === "WhatsApp";
     // In the All view the chosen conversation can be reflected in the Messenger filter link.
-    const filter = document.querySelector('a[href*="/latest/inbox/messenger"][href*="selected_item_id="]');
+    const filter = whatsapp ? null : document.querySelector('a[href*="/latest/inbox/messenger"][href*="selected_item_id="]');
     const selected = url.searchParams.get("selected_item_id") ??
       (filter && new URL(filter.href).searchParams.get("selected_item_id")) ?? "";
-    const key = `${url.searchParams.get("asset_id") ?? ""}:${selected}`;
-    return { root, composer, key, draftKey: selected ? key : "" };
+    const mailbox = whatsapp ? url.searchParams.get("mailbox_id") ?? "" : "";
+    const key = `${channel}:${url.searchParams.get("asset_id") ?? ""}:${mailbox}:${selected}`;
+    const roots = [...document.querySelectorAll('[aria-label], [role="log"]')].filter(node =>
+      (MESSAGE_NAME.test(node.getAttribute("aria-label") ?? "") || (whatsapp && node.matches('[role="log"]'))) && shown(node));
+    const { root, composer } = whatsapp ? whatsAppConversation(roots, selected, key) : {
+      root: roots[0], composer: roots[0] && [...document.querySelectorAll(EDITOR)].find(node =>
+        shown(node) && !node.closest(LOCKED) && !roots[0].contains(node) &&
+        (roots[0].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        !/Instagram|WhatsApp/i.test(editorLabel(node)))
+    };
+    if (!root || (!composer && !whatsapp)) return;
+    return { root, composer, channel, key, draftKey: selected ? key : "" };
   }
 
   function textOf(node) {
@@ -71,7 +146,7 @@
     return text.length <= MAX_TEXT && /\p{L}/u.test(text);
   }
 
-  function messageBodies(root) {
+  function messageBodies({ root, channel }) {
     // Start from rendered text inside the conversation only. Prefer the bubble's
     // directional text container when present so wrapped or formatted text stays together.
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -79,6 +154,7 @@
     for (let leaf = walker.nextNode(); leaf; leaf = walker.nextNode()) {
       const parent = leaf.parentElement;
       if (!parent || parent === root || !canTranslate(leaf.data.trim()) || parent.closest(EXCLUDED)) continue;
+      if (channel === "WhatsApp" && parent.closest('[role="status"], [role="alert"], [role="separator"], [role="dialog"]')) continue;
       const directional = parent.closest('[dir="auto"], [dir="ltr"], [dir="rtl"]');
       const body = directional && directional !== root && root.contains(directional) &&
         !directional.querySelector('button, [role="button"], time, svg, img') ? directional : parent;
@@ -98,33 +174,34 @@
       rect.left < Math.min(innerWidth, bounds.right);
   }
 
-  function outgoing(body, root, rect, bounds) {
-    const direction = body.closest("[data-message-direction], [data-is-outgoing]");
+  function incoming(body, state, rect, bounds) {
+    const { root, channel } = state;
+    const direction = body.closest(DIRECTION);
     if (direction && root.contains(direction)) {
       const value = direction.getAttribute("data-message-direction") ?? direction.getAttribute("data-is-outgoing");
-      if (/^(?:outgoing|sent|true)$/i.test(value)) return true;
-      if (/^(?:incoming|received|false)$/i.test(value)) return false;
+      if (/^(?:outgoing|sent|true)$/i.test(value)) return false;
+      if (/^(?:incoming|received|false)$/i.test(value)) return true;
     }
-    // Messenger normally anchors sent bubbles at the trailing edge of the conversation.
+    // When a sender marker is unavailable, use the alignment of the bubble.
     const leftGap = rect.left - bounds.left;
     const rightGap = bounds.right - rect.right;
-    return document.documentElement.dir === "rtl"
-      ? leftGap < 80 && rightGap > leftGap + 28
-      : rightGap < 80 && leftGap > rightGap + 28;
+    const [leading, trailing] = document.documentElement.dir === "rtl" ? [rightGap, leftGap] : [leftGap, rightGap];
+    return channel === "WhatsApp" ? leading < 120 && trailing > leading + 28
+      : !(trailing < 80 && leading > trailing + 28);
   }
 
   async function translate(text, source, target) {
     const response = await chrome.runtime.sendMessage({
-      type: "translate-inbox-text", text, source, target
+      type: "translate-inbox-text", text, source, target, pageUrl: location.href
     });
     if (!response?.result) throw new Error(response?.error ?? "请刷新收件箱后重试。");
     return response.result;
   }
 
-  function live(state) {
+  function live(state, checkComposer = true) {
     const current = entryPoint();
     return context === state && current?.root === state.root &&
-      current.composer === state.composer && current.key === state.key;
+      (!checkComposer || current.composer === state.composer) && current.key === state.key;
   }
 
   function languageName(code) {
@@ -132,9 +209,10 @@
     return LANGUAGES.get(code) ?? LANGUAGES.get(base) ?? languageNames.of(code) ?? code;
   }
 
+  const foreignLanguage = code => /^[a-z]{2,3}(?:-[a-z]{2,8})?$/i.test(code ?? "") && !/^zh(?:-|$)/i.test(code);
+
   function updateAutoLanguage(state) {
-    const latest = [...state.entries.values()].reverse().find((entry) =>
-      entry.detected && !/^zh(?:-|$)/i.test(entry.detected) && /^[a-z]{2,3}(?:-[a-z]{2,8})?$/i.test(entry.detected));
+    const latest = [...state.entries.values()].reverse().find(entry => foreignLanguage(entry.detected));
     state.autoLanguage = latest?.detected ?? "";
     state.autoOption.textContent = state.autoLanguage
       ? `跟随来信 · ${languageName(state.autoLanguage)}`
@@ -151,7 +229,7 @@
     entry.status = "pending";
     try {
       const result = await translate(entry.text, "auto", TARGET);
-      if (!enabled || entry.status !== "pending" || !live(state) ||
+      if (!enabled || entry.status !== "pending" || !live(state, false) ||
           !state.root.contains(body) || textOf(body) !== entry.text || state.entries.get(body) !== entry) return;
       entry.detected = result.detected;
       entry.status = "done";
@@ -164,7 +242,7 @@
       }
       updateAutoLanguage(state);
     } catch (error) {
-      if (enabled && entry.status === "pending" && live(state) && state.entries.get(body) === entry) {
+      if (enabled && entry.status === "pending" && live(state, false) && state.entries.get(body) === entry) {
         entry.status = "error";
         state.notice.textContent = error.message;
         state.retry.hidden = false;
@@ -176,6 +254,7 @@
   }
 
   function currentDraft(composer) {
+    if (!composer) return "";
     return composer instanceof HTMLTextAreaElement ? composer.value.trim() : textOf(composer);
   }
 
@@ -194,7 +273,11 @@
   }
 
   function placePanel(state) {
-    // Keep the panel outside Messenger's editable wrapper and its overlaid placeholder.
+    if (!state.composer) {
+      state.root.before(state.panel);
+      return;
+    }
+    // Keep the panel outside the editable wrapper and its overlaid placeholder.
     let branch = state.composer;
     while (branch.parentElement && !branch.parentElement.contains(state.root)) {
       branch = branch.parentElement;
@@ -248,7 +331,7 @@
   }
 
   function useDraft(state) {
-    if (!enabled || !live(state) || !state.draftResult) return;
+    if (!enabled || !state.composer || !live(state) || !state.draftResult) return;
     const { source, text } = state.draftResult;
     const { composer } = state;
     const current = draftSource(state);
@@ -280,16 +363,17 @@
     state.draft.value = "";
     rememberDraft(state);
     clearPreview(state);
-    state.notice.textContent = "译文已填到下方。确认后点击 Messenger 的发送按钮。";
+    state.notice.textContent = `译文已填到下方。确认后点击 ${state.channel} 的发送按钮。`;
   }
 
   function mount(next) {
+    const whatsapp = next.channel === "WhatsApp";
     const panel = element("section", "", "mbs-translate-panel");
     panel.dataset.mbsTranslateUi = "";
     panel.lang = "zh-CN";
     panel.setAttribute("aria-label", "商务收件箱翻译");
     const header = element("div", "", "mbs-translate-header");
-    const title = element("strong", "回复翻译");
+    const title = element("strong", whatsapp ? "WhatsApp 回复翻译" : "回复翻译");
     const toggle = panelButton("", "mbs-translate-toggle");
     header.append(title, toggle);
     const draftLabel = element("label", "中文草稿", "mbs-translate-draft-label");
@@ -314,6 +398,8 @@
     controls.append(languageLabel, retry, translateButton);
     const notice = element("div", "", "mbs-translate-notice");
     notice.setAttribute("role", "status");
+    const readOnly = element("div", "发送框暂不可用，译文可复制。", "mbs-translate-notice");
+    readOnly.hidden = !!next.composer;
     const preview = element("div", "", "mbs-translate-preview");
     preview.hidden = true;
     const previewTitle = element("strong", "", "mbs-translate-preview-title");
@@ -321,14 +407,34 @@
     previewText.dir = "auto";
     const previewControls = element("div", "", "mbs-translate-controls");
     const use = panelButton("填入下方发送框", "mbs-translate-primary");
+    use.hidden = !next.composer;
     const copy = panelButton("复制译文");
     const close = panelButton("关闭预览");
     previewControls.append(use, copy, close);
     preview.append(previewTitle, previewText, previewControls);
-    panel.append(header, draftLabel, controls, notice, preview);
+    const replyFields = element("div", "", "mbs-translate-fields");
+    replyFields.append(draftLabel, controls, readOnly, preview);
+    panel.append(header, replyFields, notice);
+    if (whatsapp) {
+      panel.classList.add("mbs-whatsapp-reply");
+      const open = panelButton("写中文回复");
+      const headerActions = element("div", "", "mbs-translate-controls");
+      headerActions.append(open, toggle);
+      header.append(headerActions);
+      replyFields.hidden = !draft.value;
+      open.setAttribute("aria-expanded", String(!replyFields.hidden));
+      open.addEventListener("click", event => {
+        if (!event.isTrusted) return;
+        replyFields.hidden = !replyFields.hidden;
+        open.setAttribute("aria-expanded", String(!replyFields.hidden));
+        open.textContent = replyFields.hidden ? "写中文回复" : "收起草稿";
+        if (!replyFields.hidden) draft.focus();
+      });
+      if (!replyFields.hidden) open.textContent = "收起草稿";
+    }
 
     const state = {
-      ...next, panel, draft, notice, preview, previewTitle, previewText, autoOption, language, translateButton, retry,
+      ...next, panel, draft, notice, preview, previewTitle, previewText, autoOption, language, translateButton, retry, use, readOnly,
       autoLanguage: "", entries: new Map(), generation: 0
     };
     function renderEnabled() {
@@ -383,6 +489,117 @@
     return state;
   }
 
+  function mountManual(key) {
+    const panel = element("details", "", "mbs-translate-panel mbs-whatsapp-manual");
+    panel.dataset.mbsTranslateUi = "";
+    panel.lang = "zh-CN";
+    const summary = element("summary", "WhatsApp 手动翻译");
+    const body = element("div", "", "mbs-whatsapp-manual-body");
+    const label = element("label", "要翻译的文字", "mbs-translate-draft-label");
+    const input = element("textarea", "", "mbs-translate-draft");
+    input.rows = 2;
+    input.dir = "auto";
+    input.maxLength = MAX_TEXT;
+    input.placeholder = "粘贴外语消息，或写一段中文回复…";
+    label.append(input);
+
+    const controls = element("div", "", "mbs-translate-controls mbs-translate-actions");
+    const languageLabel = element("label", "译成", "mbs-translate-language");
+    const language = element("select");
+    language.setAttribute("aria-label", "目标语言");
+    const follow = new Option("跟随上次来信", "follow");
+    follow.disabled = true;
+    language.append(new Option("简体中文", TARGET), follow);
+    for (const [code, name] of LANGUAGES) language.append(new Option(name, code));
+    languageLabel.append(language);
+    const run = panelButton("翻译", "mbs-translate-primary");
+    controls.append(languageLabel, run);
+    const disclosure = element("div", "点「翻译」后，文字会由 Google 处理。", "mbs-translate-notice");
+    const status = element("div", "", "mbs-translate-notice");
+    status.setAttribute("role", "status");
+    const preview = element("div", "", "mbs-translate-preview");
+    preview.hidden = true;
+    const result = element("div", "", "mbs-translate-preview-text");
+    result.dir = "auto";
+    const copy = panelButton("复制译文");
+    preview.append(result, copy);
+    body.append(label, controls, disclosure, status, preview);
+    panel.append(summary, body);
+
+    let detected = "";
+    let revision = 0;
+    const current = () => {
+      const url = new URL(location.href);
+      return manual?.panel === panel && panel.isConnected && channelFor(url) === "WhatsApp" &&
+        (url.searchParams.get("asset_id") ?? "") === key;
+    };
+    function clear() {
+      revision++;
+      status.textContent = "";
+      result.textContent = "";
+      preview.hidden = true;
+      run.disabled = false;
+    }
+    input.addEventListener("input", clear);
+    language.addEventListener("change", clear);
+    run.addEventListener("click", async e => {
+      if (!e.isTrusted || !current()) return;
+      clear();
+      const text = input.value.trim();
+      if (!canTranslate(text)) {
+        status.textContent = "请先粘贴消息或输入回复。";
+        input.focus();
+        return;
+      }
+      const target = language.value === "follow" ? detected : language.value;
+      const version = revision;
+      run.disabled = true;
+      status.textContent = "正在翻译…";
+      try {
+        const translated = await translate(text, "auto", target);
+        if (!current() || version !== revision) return;
+        if (target === TARGET && foreignLanguage(translated.detected)) {
+          detected = translated.detected;
+          follow.textContent = `跟随上次来信 · ${languageName(detected)}`;
+          follow.disabled = false;
+        }
+        result.textContent = translated.text;
+        result.lang = target;
+        preview.hidden = false;
+        status.textContent = "";
+      } catch (error) {
+        if (current() && version === revision) status.textContent = error.message;
+      } finally {
+        if (version === revision) run.disabled = false;
+      }
+    });
+    copy.addEventListener("click", async e => {
+      if (!e.isTrusted || !current() || preview.hidden) return;
+      try {
+        await navigator.clipboard.writeText(result.textContent);
+        if (current()) status.textContent = "译文已复制。";
+      } catch {
+        if (current()) status.textContent = "请选中并手动复制译文。";
+      }
+    });
+    return { panel, key };
+  }
+
+  function syncManual(url, channel, hasConversation) {
+    const heading = channel === "WhatsApp" && !hasConversation &&
+      [...document.querySelectorAll('h1, h2, h3, [role="heading"]')].find(node =>
+        node.getClientRects().length && /WhatsApp\s+Business/i.test(node.innerText));
+    const host = heading ? heading.parentElement : null;
+    const key = url.searchParams.get("asset_id") ?? "";
+    if (manual && (!host || manual.key !== key)) {
+      manual.panel.remove();
+      manual = undefined;
+    }
+    if (!host) return;
+    manual ??= mountManual(key);
+    if (manual.panel.parentElement !== host) host.append(manual.panel);
+  }
+
   function setEnabled(next) {
     if (next === enabled) return;
     enabled = next;
@@ -403,8 +620,12 @@
 
   function scan() {
     timer = undefined;
-    const next = entryPoint();
-    if (context && (!next || context.root !== next.root || context.composer !== next.composer || context.key !== next.key)) {
+    const url = new URL(location.href);
+    const channel = channelFor(url);
+    const next = entryPoint(url, channel);
+    syncManual(url, channel, !!next);
+    if (context && (!next || context.root !== next.root || context.key !== next.key ||
+      (channel !== "WhatsApp" && context.composer !== next.composer))) {
       context.panel.remove();
       for (const entry of context.entries.values()) discardTranslation(entry);
       context = undefined;
@@ -412,9 +633,15 @@
     if (!next) return;
     context ??= mount(next);
     const state = context;
+    if (state.composer !== next.composer) {
+      state.composer = next.composer;
+      state.use.hidden = !state.composer;
+      state.readOnly.hidden = !!state.composer;
+      placePanel(state);
+    }
     if (!state.panel.isConnected) placePanel(state);
     if (!enabled || document.hidden) return;
-    const bodies = messageBodies(state.root);
+    const bodies = messageBodies(state);
     for (const [body, entry] of state.entries) {
       if (!bodies.has(body) || entry.text !== textOf(body)) {
         discardTranslation(entry);
@@ -427,7 +654,7 @@
       if (inFlight >= 2) break;
       if (state.entries.has(body)) continue;
       const rect = body.getBoundingClientRect();
-      if (!visible(rect, bounds) || outgoing(body, state.root, rect, bounds)) continue;
+      if (!visible(rect, bounds) || !incoming(body, state, rect, bounds)) continue;
       const entry = { text: textOf(body) };
       state.entries.set(body, entry);
       translateIncoming(state, body, entry);
@@ -435,18 +662,21 @@
   }
 
   function schedule() {
-    timer ??= setTimeout(scan, 160);
+    if (context || manual || channelFor(new URL(location.href))) timer ??= setTimeout(scan, 120);
   }
 
   const observer = new MutationObserver((records) => {
     if (records.some(({ target }) => !(target.nodeType === 1 ? target : target.parentElement)?.closest(MARK))) schedule();
   });
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["href", "aria-label", "contenteditable"] });
+    attributeFilter: ["href", "aria-label", "aria-hidden", "aria-placeholder", "aria-disabled", "aria-readonly",
+      "contenteditable", "data-placeholder", "disabled", "hidden", "inert", "placeholder", "readonly", "role"] });
   document.addEventListener("scroll", schedule, { capture: true, passive: true });
   document.addEventListener("visibilitychange", schedule);
   window.addEventListener("resize", schedule);
   window.addEventListener("popstate", schedule);
+  window.addEventListener("pageshow", schedule);
+  window.navigation?.addEventListener("currententrychange", schedule);
   let savedDefault;
   globalThis.fbtPreferences?.observe(({ enabled: next }) => {
     if (next === savedDefault) return;
