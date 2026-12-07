@@ -48,6 +48,13 @@
   font-weight: 600;
 }
 
+.mbs-translate-shortcuts {
+  display: block;
+  margin: -2px 0 8px;
+  color: var(--mbs-muted);
+  font-size: 12px;
+}
+
 .mbs-translate-panel .mbs-translate-draft {
   display: block;
   box-sizing: border-box;

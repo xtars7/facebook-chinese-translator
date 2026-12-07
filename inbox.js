@@ -255,7 +255,14 @@
 
   function currentDraft(composer) {
     if (!composer) return "";
-    return composer instanceof HTMLTextAreaElement ? composer.value.trim() : textOf(composer);
+    if (composer instanceof HTMLTextAreaElement) return composer.value.trim();
+    const rendered = textOf(composer);
+    if (rendered || !composer.matches('[data-lexical-editor="true"]')) return rendered;
+    // Meta may update the editor's text runs before its rendered text is ready.
+    const paragraphs = [...composer.children];
+    if (!paragraphs.every(node => node.matches("p") &&
+        [...node.children].every(child => child.matches('br, [data-lexical-text="true"]')))) return "";
+    return paragraphs.map(node => node.textContent).join("\n").replace(/\u200b/g, "").trim();
   }
 
   function draftSource(state) {
@@ -330,9 +337,46 @@
     }
   }
 
-  function useDraft(state) {
-    if (!enabled || !state.composer || !live(state) || !state.draftResult) return;
-    const { source, text } = state.draftResult;
+  function comparableDraft(text) {
+    return text.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/\u200b/g, "").trim();
+  }
+
+  function finishDraftFill(state) {
+    state.draft.value = "";
+    rememberDraft(state);
+    clearPreview(state);
+    state.notice.textContent = "译文已填入发送框，中文草稿已清空。";
+  }
+
+  function insertDraft(state, text, before, keepDraftFocus) {
+    const { composer, draft } = state;
+    try {
+      composer.focus();
+      if (document.activeElement !== composer || !live(state) || currentDraft(composer) !== before) return false;
+      if (composer instanceof HTMLTextAreaElement) {
+        composer.select();
+      } else {
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      // The editing command can report failure even if Meta accepted the text.
+      document.execCommand("insertText", false, text);
+      return true;
+    } finally {
+      // Keep a held Enter key from reaching Meta's send shortcut.
+      if (keepDraftFocus && (document.activeElement === composer || document.activeElement === document.body)) {
+        draft.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function useDraft(state, keepDraftFocus = false) {
+    if (!enabled || !state.composer || !live(state) || !state.draftResult || state.use.disabled) return;
+    const result = state.draftResult;
+    const { source, text } = result;
     const { composer } = state;
     const current = draftSource(state);
     if (current.text !== source.text || current.field !== source.field) {
@@ -340,30 +384,40 @@
       clearPreview(state);
       return;
     }
-    if (source.field === state.draft && currentDraft(composer)) {
+    const before = currentDraft(composer);
+    const expected = comparableDraft(text);
+    if (source.field === state.draft && before) {
+      if (comparableDraft(before) === expected) {
+        finishDraftFill(state);
+        return;
+      }
       state.notice.textContent = "下方发送框已有内容。可复制译文，或清空下方发送框后再填入。";
       return;
     }
-    composer.focus();
-    if (composer instanceof HTMLTextAreaElement) {
-      composer.select();
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(composer);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-    // insertText uses Chrome's normal editing pipeline and preserves undo.
-    const inserted = document.execCommand("insertText", false, text);
-    if (!inserted || currentDraft(composer) !== text.trim()) {
+    state.use.disabled = true;
+    try {
+      if (!insertDraft(state, text, before, keepDraftFocus)) {
+        state.notice.textContent = "发送框已变更，可复制译文并手动粘贴。";
+        return;
+      }
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        if (!enabled || context !== state || state.draftResult !== result) return;
+        const conversation = entryPoint();
+        if (!conversation) continue;
+        if (conversation.root !== state.root || conversation.key !== state.key) return;
+        const editor = conversation.composer;
+        if (editor && (editor === composer || state.draftKey) && comparableDraft(currentDraft(editor)) === expected) {
+          finishDraftFill(state);
+          return;
+        }
+      }
+      state.notice.textContent = "无法确认已填入。草稿已保留，可检查下方发送框或复制译文。";
+    } catch {
       state.notice.textContent = "无法自动填入，可复制译文并手动粘贴。";
-      return;
+    } finally {
+      state.use.disabled = false;
     }
-    state.draft.value = "";
-    rememberDraft(state);
-    clearPreview(state);
-    state.notice.textContent = `译文已填到下方。确认后点击 ${state.channel} 的发送按钮。`;
   }
 
   function mount(next) {
@@ -383,6 +437,9 @@
     draft.placeholder = "在这里写中文回复…";
     draft.value = draftsByThread.get(next.draftKey) ?? "";
     draftLabel.append(draft);
+    const shortcuts = element("small", "回车翻译，再按回车填入。Shift+回车换行。", "mbs-translate-shortcuts");
+    shortcuts.id = "mbs-draft-shortcuts";
+    draft.setAttribute("aria-describedby", shortcuts.id);
 
     const controls = element("div", "", "mbs-translate-controls mbs-translate-actions");
     const languageLabel = element("label", "译成", "mbs-translate-language");
@@ -413,7 +470,7 @@
     previewControls.append(use, copy, close);
     preview.append(previewTitle, previewText, previewControls);
     const replyFields = element("div", "", "mbs-translate-fields");
-    replyFields.append(draftLabel, controls, readOnly, preview);
+    replyFields.append(draftLabel, shortcuts, controls, readOnly, preview);
     panel.append(header, replyFields, notice);
     if (whatsapp) {
       panel.classList.add("mbs-whatsapp-reply");
@@ -457,7 +514,17 @@
       if (state.draftResult) clearPreview(state);
     });
     draft.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") event.stopPropagation();
+      if (event.key !== "Enter") return;
+      event.stopPropagation();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.shiftKey ||
+          event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (!event.isTrusted || event.repeat || !enabled || state.translateButton.disabled || state.use.disabled) return;
+      if (state.draftResult) {
+        if (state.composer) useDraft(state, true);
+      } else if (state.draft.value.trim()) {
+        translateDraft(state);
+      }
     });
     retry.addEventListener("click", (event) => {
       if (!event.isTrusted || !enabled || !live(state)) return;
@@ -625,7 +692,7 @@
     const next = entryPoint(url, channel);
     syncManual(url, channel, !!next);
     if (context && (!next || context.root !== next.root || context.key !== next.key ||
-      (channel !== "WhatsApp" && context.composer !== next.composer))) {
+      (channel !== "WhatsApp" && !next.draftKey && context.composer !== next.composer))) {
       context.panel.remove();
       for (const entry of context.entries.values()) discardTranslation(entry);
       context = undefined;
